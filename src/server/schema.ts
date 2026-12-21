@@ -150,6 +150,33 @@ export const accountSnapshots = pgTable(
   (t) => [uniqueIndex('idx_snapshots_account_ts').on(t.accountId, t.reportTimestampRaw)],
 );
 
+// Nạp/rút tiền (không phải mua/bán). Xem ghi chú đầy đủ ở CashFlowEventRecord trong shared/types.ts.
+export const cashFlowEvents = pgTable(
+  'cash_flow_events',
+  {
+    id: text('id').primaryKey(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => tradingAccounts.id),
+    accountNumber: text('account_number').notNull(),
+    type: text('type').notNull(),
+    amount: numeric('amount', { precision: 20, scale: 8 }).notNull(),
+    occurredDate: text('occurred_date').notNull(),
+    method: text('method').notNull().default(''),
+    note: text('note').notNull().default(''),
+    source: text('source').notNull().default('manual'),
+    status: text('status').notNull().default('confirmed'),
+    // snapshot báo cáo đã tự phát hiện ra giao dịch này (nếu có) — chống tạo trùng khi đồng bộ lại.
+    matchedSnapshotId: text('matched_snapshot_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('idx_cash_flow_snapshot').on(t.matchedSnapshotId),
+    index('idx_cash_flow_account').on(t.accountId),
+  ],
+);
+
 export const journalEntries = pgTable('journal_entries', {
   id: text('id').primaryKey(),
   tradeId: text('trade_id').notNull(),

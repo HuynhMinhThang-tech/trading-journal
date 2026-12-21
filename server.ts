@@ -19,9 +19,12 @@ import {
 import {
   AttachmentError,
   BOOTSTRAP_SQL,
+  CashFlowEventError,
   commitParsedStatement,
+  createCashFlowEvent,
   createImageAttachment,
   createPriceObservation,
+  deleteCashFlowEvent,
   deleteImageAttachment,
   deletePriceObservation,
   getDatabaseStatus,
@@ -29,6 +32,7 @@ import {
   getWorkspaceDataset,
   initDatabase,
   resolveReviewItem,
+  updateCashFlowEvent,
   updatePriceObservation,
   updateTradingAccount,
   upsertJournalEntry,
@@ -113,6 +117,28 @@ function sanitizeFileName(name: string): string {
   const cleaned = name.replace(/[\u0000-\u001f\u007f\\/]+/g, '_').trim().slice(0, 120);
   return cleaned || 'anh';
 }
+
+const cashFlowCreateSchema = z.object({
+  accountId: z.string().min(1, 'Vui lòng chọn tài khoản'),
+  type: z.enum(['deposit', 'withdrawal']),
+  amount: z
+    .string()
+    .refine((v) => Number.isFinite(Number(v)) && Number(v) > 0, 'Số tiền phải lớn hơn 0'),
+  occurredDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày phải có dạng YYYY-MM-DD'),
+  method: z.string().max(80).default(''),
+  note: z.string().max(2000).default(''),
+});
+
+const cashFlowUpdateSchema = z.object({
+  type: z.enum(['deposit', 'withdrawal']),
+  amount: z
+    .string()
+    .refine((v) => Number.isFinite(Number(v)) && Number(v) > 0, 'Số tiền phải lớn hơn 0'),
+  occurredDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày phải có dạng YYYY-MM-DD'),
+  method: z.string().max(80).default(''),
+  note: z.string().max(2000).default(''),
+  status: z.enum(['pending_review', 'confirmed', 'dismissed']),
+});
 
 const reviewResolveSchema = z.object({
   status: z.enum(['resolved', 'dismissed']),
@@ -336,6 +362,51 @@ app.use(async (req, res, next) => {
     }
   });
 
+  // ---------- Ví (nạp / rút tiền) ----------
+
+  app.post('/api/cash-flow', async (req, res) => {
+    const parsed = cashFlowCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dữ liệu giao dịch không hợp lệ' });
+    }
+    try {
+      const created = await createCashFlowEvent(parsed.data);
+      return res.status(201).json({ cashFlowEvent: created });
+    } catch (err) {
+      if (err instanceof CashFlowEventError) {
+        return res.status(404).json({ error: err.message });
+      }
+      console.error('Create cash flow event error:', err);
+      return res.status(500).json({ error: 'Không thể lưu giao dịch nạp/rút.' });
+    }
+  });
+
+  app.put('/api/cash-flow/:id', async (req, res) => {
+    const parsed = cashFlowUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Dữ liệu giao dịch không hợp lệ' });
+    }
+    try {
+      const updated = await updateCashFlowEvent(req.params.id, parsed.data);
+      if (!updated) return res.status(404).json({ error: 'Không tìm thấy giao dịch.' });
+      return res.json({ cashFlowEvent: updated });
+    } catch (err) {
+      console.error('Update cash flow event error:', err);
+      return res.status(500).json({ error: 'Không thể cập nhật giao dịch nạp/rút.' });
+    }
+  });
+
+  app.delete('/api/cash-flow/:id', async (req, res) => {
+    try {
+      const ok = await deleteCashFlowEvent(req.params.id);
+      if (!ok) return res.status(404).json({ error: 'Không tìm thấy giao dịch cần xóa.' });
+      return res.json({ deleted: true });
+    } catch (err) {
+      console.error('Delete cash flow event error:', err);
+      return res.status(500).json({ error: 'Không thể xóa giao dịch nạp/rút.' });
+    }
+  });
+
   // ---------- Ảnh đính kèm (Nhật ký giao dịch và Nghiên cứu hành động giá) ----------
   // Nhận ảnh dạng nhị phân thô trong thân request (không dùng base64 để tiết kiệm dung lượng).
   // Máy chủ tự nhận dạng ảnh theo nội dung file; chỉ chấp nhận JPEG, PNG, WebP, GIF.
@@ -490,6 +561,23 @@ app.use(async (req, res, next) => {
             o.confidence,
             o.habitTag,
             o.outcomeNote,
+          ]),
+        ),
+      );
+
+      zip.file(
+        'nap-rut-tien.csv',
+        buildCsv(
+          ['TaiKhoan', 'Loai', 'SoTien', 'Ngay', 'HinhThuc', 'GhiChu', 'TrangThai', 'Nguon'],
+          dataset.cashFlowEvents.map((c) => [
+            c.accountNumber,
+            c.type === 'deposit' ? 'Nap' : 'Rut',
+            c.amount,
+            c.occurredDate,
+            c.method,
+            c.note,
+            c.status,
+            c.source,
           ]),
         ),
       );

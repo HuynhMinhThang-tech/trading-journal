@@ -8,6 +8,7 @@ import {
   PanelLeftOpen,
   SlidersHorizontal,
   Sun,
+  Wallet,
 } from 'lucide-react';
 import { DiaryView } from './components/DiaryView.tsx';
 import { GlobalFilters, type RangePreset } from './components/GlobalFilters.tsx';
@@ -15,6 +16,7 @@ import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { OverviewView } from './components/OverviewView.tsx';
 import { ResearchView } from './components/ResearchView.tsx';
 import { SyncAndSettingsView } from './components/SyncAndSettingsView.tsx';
+import { WalletView, type CashFlowFormInput, type CashFlowUpdateFormInput } from './components/WalletView.tsx';
 import { useSwipeTabs } from './hooks/useSwipeTabs.ts';
 import { calculateMetrics } from './lib/analytics/metricsEngine.ts';
 import { addDaysIso, isoFromRaw, todayIso } from './lib/dateUtils.ts';
@@ -27,7 +29,7 @@ import type {
   WorkspaceDataset,
 } from './shared/types.ts';
 
-type TabId = 'overview' | 'diary' | 'research' | 'sync_settings';
+type TabId = 'overview' | 'diary' | 'research' | 'wallet' | 'sync_settings';
 const PRESET_DAYS: Record<'7D' | '30D' | '90D', number> = { '7D': 7, '30D': 30, '90D': 90 };
 
 const NAV_ITEMS: Array<{
@@ -39,6 +41,7 @@ const NAV_ITEMS: Array<{
   { id: 'overview', label: 'Tổng quan', mobileLabel: 'Tổng quan', icon: LayoutDashboard },
   { id: 'diary', label: 'Nhật ký giao dịch', mobileLabel: 'Nhật ký', icon: BookOpen },
   { id: 'research', label: 'Nghiên cứu hành động giá', mobileLabel: 'Nghiên cứu', icon: CandlestickChart },
+  { id: 'wallet', label: 'Ví', mobileLabel: 'Ví', icon: Wallet },
   { id: 'sync_settings', label: 'Đồng bộ & Cài đặt', mobileLabel: 'Cài đặt', icon: SlidersHorizontal },
 ];
 
@@ -243,6 +246,33 @@ export default function App() {
 
   const handleDeleteObservation = async (id: string) => {
     const res = await fetch(`/api/observations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) await fetchWorkspace();
+  };
+
+  const handleCreateCashFlow = async (input: CashFlowFormInput): Promise<boolean> => {
+    const res = await fetch('/api/cash-flow', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (res.ok) await fetchWorkspace();
+    return res.ok;
+  };
+
+  const handleUpdateCashFlow = async (id: string, input: CashFlowUpdateFormInput): Promise<boolean> => {
+    const res = await fetch(`/api/cash-flow/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (res.ok) await fetchWorkspace();
+    return res.ok;
+  };
+
+  const handleDeleteCashFlow = async (id: string) => {
+    const res = await fetch(`/api/cash-flow/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
     if (res.ok) await fetchWorkspace();
@@ -461,6 +491,16 @@ export default function App() {
                   onCreate={handleCreateObservation}
                   onUpdate={handleUpdateObservation}
                   onDelete={handleDeleteObservation}
+                />
+              )}
+              {activeTab === 'wallet' && (
+                <WalletView
+                  accounts={dataset.accounts}
+                  cashFlowEvents={dataset.cashFlowEvents}
+                  snapshots={dataset.snapshots}
+                  onCreate={handleCreateCashFlow}
+                  onUpdate={handleUpdateCashFlow}
+                  onDelete={handleDeleteCashFlow}
                 />
               )}
               {activeTab === 'sync_settings' && (
