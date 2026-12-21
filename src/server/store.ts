@@ -4,6 +4,9 @@ import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import type {
   AccountSnapshotRecord,
+  CashFlowEventRecord,
+  CashFlowEventStatus,
+  CashFlowEventType,
   DealEntryType,
   DealRecord,
   JournalEntry,
@@ -44,6 +47,7 @@ const mem = {
   attachments: [] as Array<{ meta: ImageAttachmentRecord; data: Buffer }>,
   reviewOverrides: new Map<string, { status: 'resolved' | 'dismissed'; note: string; dealTicket: string | null; tradeId: string | null; resolvedAt: string }>(),
   syncLogs: [] as SyncLogRecord[],
+  cashFlowEvents: [] as CashFlowEventRecord[],
 };
 
 export const BOOTSTRAP_SQL = `
@@ -148,6 +152,26 @@ CREATE TABLE IF NOT EXISTS account_snapshots (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshots_account_ts ON account_snapshots(account_id, report_timestamp_raw);
+
+CREATE TABLE IF NOT EXISTS cash_flow_events (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES trading_accounts(id),
+  account_number TEXT NOT NULL,
+  type TEXT NOT NULL,
+  amount NUMERIC(20, 8) NOT NULL,
+  occurred_date TEXT NOT NULL,
+  method TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'manual',
+  status TEXT NOT NULL DEFAULT 'confirmed',
+  matched_snapshot_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT cash_flow_events_type_chk CHECK (type IN ('deposit', 'withdrawal')),
+  CONSTRAINT cash_flow_events_status_chk CHECK (status IN ('pending_review', 'confirmed', 'dismissed'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cash_flow_snapshot ON cash_flow_events(matched_snapshot_id);
+CREATE INDEX IF NOT EXISTS idx_cash_flow_account ON cash_flow_events(account_id);
 
 CREATE TABLE IF NOT EXISTS journal_entries (
   id TEXT PRIMARY KEY,
@@ -278,6 +302,7 @@ export async function getWorkspaceDataset(): Promise<WorkspaceDataset> {
       obsRows,
       overrideRows,
       logRows,
+      cashFlowRows,
       attachmentRows,
     ] = await Promise.all([
       db.select().from(schema.tradingAccounts),
@@ -289,6 +314,7 @@ export async function getWorkspaceDataset(): Promise<WorkspaceDataset> {
       db.select().from(schema.priceObservations).orderBy(desc(schema.priceObservations.observedDate), desc(schema.priceObservations.observedTime), desc(schema.priceObservations.createdAt)),
       db.select().from(schema.reviewOverrides),
       db.select().from(schema.syncLogs).orderBy(desc(schema.syncLogs.createdAt)).limit(200),
+      db.select().from(schema.cashFlowEvents).orderBy(desc(schema.cashFlowEvents.occurredDate), desc(schema.cashFlowEvents.createdAt)),
       // Chỉ lấy thông tin ảnh, KHÔNG lấy cột data (nội dung ảnh) để dữ liệu tải về luôn nhẹ.
       db
         .select({
@@ -514,6 +540,22 @@ export async function getWorkspaceDataset(): Promise<WorkspaceDataset> {
       createdAt: l.createdAt.toISOString(),
     }));
 
+    const cashFlowEvents: CashFlowEventRecord[] = cashFlowRows.map((c) => ({
+      id: c.id,
+      accountId: c.accountId,
+      accountNumber: c.accountNumber,
+      type: c.type as CashFlowEventType,
+      amount: Number(c.amount).toFixed(2),
+      occurredDate: c.occurredDate,
+      method: c.method,
+      note: c.note,
+      source: c.source as CashFlowEventRecord['source'],
+      status: c.status as CashFlowEventStatus,
+      matchedSnapshotId: c.matchedSnapshotId,
+      createdAt: c.createdAt.toISOString(),
+      updatedAt: c.updatedAt.toISOString(),
+    }));
+
     return {
       dbConnected: true,
       accounts,
@@ -525,6 +567,7 @@ export async function getWorkspaceDataset(): Promise<WorkspaceDataset> {
       observations,
       reviewItems,
       syncLogs: syncLogsList,
+      cashFlowEvents,
       attachments: attachmentRows.map((a) => ({
         id: a.id,
         ownerType: a.ownerType as AttachmentOwnerType,
@@ -597,6 +640,9 @@ export async function getWorkspaceDataset(): Promise<WorkspaceDataset> {
     reviewItems,
     syncLogs: [...mem.syncLogs].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     attachments: mem.attachments.map((a) => a.meta).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+    cashFlowEvents: [...mem.cashFlowEvents].sort(
+      (a, b) => b.occurredDate.localeCompare(a.occurredDate) || b.createdAt.localeCompare(a.createdAt),
+    ),
   };
 }
 
@@ -754,10 +800,11 @@ export async function commitParsedStatement(
           .onConflictDoNothing();
       }
 
+      const snapshotId = `snap_${acctId}_${parsed.header.reportTimestampRaw.replace(/\W+/g, '_')}`;
       await tx
         .insert(schema.accountSnapshots)
         .values({
-          id: `snap_${acctId}_${parsed.header.reportTimestampRaw.replace(/\W+/g, '_')}`,
+          id: snapshotId,
           importId,
           accountId: acctId,
           accountNumber: acctNum,
@@ -780,6 +827,29 @@ export async function commitParsedStatement(
           availableMargin: parsed.summary.availableMargin,
         })
         .onConflictDoNothing();
+
+      // Dòng "Deposit/Withdrawal" trong A/C Summary là số ròng phát sinh trong kỳ báo cáo này (xem
+      // ghi chú ở CashFlowEventRecord) — tự tạo bản ghi nháp để người dùng vào xác nhận/bổ sung ghi chú.
+      // id cố định theo snapshot + chỉ mục unique trên matched_snapshot_id khiến việc đồng bộ lại là an toàn.
+      const dw = Number(parsed.summary.depositsWithdrawals);
+      if (Number.isFinite(dw) && Math.abs(dw) >= 0.01) {
+        await tx
+          .insert(schema.cashFlowEvents)
+          .values({
+            id: `cfe_auto_${snapshotId}`,
+            accountId: acctId,
+            accountNumber: acctNum,
+            type: dw > 0 ? 'deposit' : 'withdrawal',
+            amount: String(Math.abs(dw)),
+            occurredDate: parsed.header.reportDate,
+            method: '',
+            note: '',
+            source: 'auto_detected',
+            status: 'pending_review',
+            matchedSnapshotId: snapshotId,
+          })
+          .onConflictDoNothing();
+      }
     });
 
     const finalStatus = parsed.validationStatus === 'partial' ? 'partial' : 'imported';
@@ -872,9 +942,10 @@ export async function commitParsedStatement(
     }
   }
 
+  const memSnapshotId = `snap_${acctId}_${parsed.header.reportTimestampRaw.replace(/\W+/g, '_')}`;
   if (!mem.snapshots.some((s) => s.accountId === acctId && s.reportTimestampRaw === parsed.header.reportTimestampRaw)) {
     mem.snapshots.push({
-      id: `snap_${acctId}_${parsed.header.reportTimestampRaw.replace(/\W+/g, '_')}`,
+      id: memSnapshotId,
       accountId: acctId,
       accountNumber: acctNum,
       reportTimestampRaw: parsed.header.reportTimestampRaw,
@@ -895,6 +966,30 @@ export async function commitParsedStatement(
       marginRequirements: parsed.summary.marginRequirements,
       availableMargin: parsed.summary.availableMargin,
     });
+
+    const dwMem = Number(parsed.summary.depositsWithdrawals);
+    if (
+      Number.isFinite(dwMem) &&
+      Math.abs(dwMem) >= 0.01 &&
+      !mem.cashFlowEvents.some((c) => c.matchedSnapshotId === memSnapshotId)
+    ) {
+      const now = new Date().toISOString();
+      mem.cashFlowEvents.push({
+        id: `cfe_auto_${memSnapshotId}`,
+        accountId: acctId,
+        accountNumber: acctNum,
+        type: dwMem > 0 ? 'deposit' : 'withdrawal',
+        amount: Math.abs(dwMem).toFixed(2),
+        occurredDate: parsed.header.reportDate,
+        method: '',
+        note: '',
+        source: 'auto_detected',
+        status: 'pending_review',
+        matchedSnapshotId: memSnapshotId,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
   }
 
   const finalStatus = parsed.validationStatus === 'partial' ? 'partial' : 'imported';
@@ -1096,6 +1191,159 @@ export async function deletePriceObservation(id: string): Promise<boolean> {
     mem.attachments = mem.attachments.filter((a) => !(a.meta.ownerType === 'observation' && a.meta.ownerId === id));
   }
   return removed;
+}
+
+// ---------- Nạp / rút tiền (Ví) ----------
+
+export class CashFlowEventError extends Error {
+  constructor(
+    public readonly code: 'account_not_found',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface CashFlowEventInput {
+  accountId: string;
+  type: CashFlowEventType;
+  amount: string;
+  occurredDate: string;
+  method: string;
+  note: string;
+}
+
+/** Thêm một giao dịch nạp/rút nhập tay. */
+export async function createCashFlowEvent(input: CashFlowEventInput): Promise<CashFlowEventRecord> {
+  const id = `cfe_${crypto.randomUUID()}`;
+  const now = new Date();
+
+  if (dbReady && db) {
+    const acctRows = await db
+      .select()
+      .from(schema.tradingAccounts)
+      .where(eq(schema.tradingAccounts.id, input.accountId));
+    if (acctRows.length === 0) {
+      throw new CashFlowEventError('account_not_found', 'Không tìm thấy tài khoản.');
+    }
+    const accountNumber = acctRows[0].accountNumber;
+    await db.insert(schema.cashFlowEvents).values({
+      id,
+      accountId: input.accountId,
+      accountNumber,
+      type: input.type,
+      amount: input.amount,
+      occurredDate: input.occurredDate,
+      method: input.method,
+      note: input.note,
+      source: 'manual',
+      status: 'confirmed',
+      matchedSnapshotId: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return {
+      id,
+      accountId: input.accountId,
+      accountNumber,
+      type: input.type,
+      amount: Number(input.amount).toFixed(2),
+      occurredDate: input.occurredDate,
+      method: input.method,
+      note: input.note,
+      source: 'manual',
+      status: 'confirmed',
+      matchedSnapshotId: null,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    };
+  }
+
+  const account = mem.accounts.find((a) => a.id === input.accountId);
+  if (!account) {
+    throw new CashFlowEventError('account_not_found', 'Không tìm thấy tài khoản.');
+  }
+  const record: CashFlowEventRecord = {
+    id,
+    accountId: input.accountId,
+    accountNumber: account.accountNumber,
+    type: input.type,
+    amount: Number(input.amount).toFixed(2),
+    occurredDate: input.occurredDate,
+    method: input.method,
+    note: input.note,
+    source: 'manual',
+    status: 'confirmed',
+    matchedSnapshotId: null,
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+  };
+  mem.cashFlowEvents.push(record);
+  return record;
+}
+
+export interface CashFlowEventUpdateInput {
+  type: CashFlowEventType;
+  amount: string;
+  occurredDate: string;
+  method: string;
+  note: string;
+  status: CashFlowEventStatus;
+}
+
+/**
+ * Sửa một giao dịch đã có — gồm cả việc xác nhận (status: 'pending_review' -> 'confirmed')
+ * hoặc bỏ qua ('dismissed') một bản ghi do hệ thống tự phát hiện nhưng không chính xác.
+ */
+export async function updateCashFlowEvent(
+  id: string,
+  input: CashFlowEventUpdateInput,
+): Promise<CashFlowEventRecord | null> {
+  const now = new Date();
+  if (dbReady && db) {
+    const rows = await db.select().from(schema.cashFlowEvents).where(eq(schema.cashFlowEvents.id, id));
+    if (rows.length === 0) return null;
+    await db
+      .update(schema.cashFlowEvents)
+      .set({ ...input, updatedAt: now })
+      .where(eq(schema.cashFlowEvents.id, id));
+    const existing = rows[0];
+    return {
+      id,
+      accountId: existing.accountId,
+      accountNumber: existing.accountNumber,
+      type: input.type,
+      amount: Number(input.amount).toFixed(2),
+      occurredDate: input.occurredDate,
+      method: input.method,
+      note: input.note,
+      source: existing.source as CashFlowEventRecord['source'],
+      status: input.status,
+      matchedSnapshotId: existing.matchedSnapshotId,
+      createdAt: existing.createdAt.toISOString(),
+      updatedAt: now.toISOString(),
+    };
+  }
+  const idx = mem.cashFlowEvents.findIndex((c) => c.id === id);
+  if (idx < 0) return null;
+  const updated: CashFlowEventRecord = {
+    ...mem.cashFlowEvents[idx],
+    ...input,
+    amount: Number(input.amount).toFixed(2),
+    updatedAt: now.toISOString(),
+  };
+  mem.cashFlowEvents[idx] = updated;
+  return updated;
+}
+
+export async function deleteCashFlowEvent(id: string): Promise<boolean> {
+  if (dbReady && db) {
+    const rows = await db.delete(schema.cashFlowEvents).where(eq(schema.cashFlowEvents.id, id)).returning();
+    return rows.length > 0;
+  }
+  const before = mem.cashFlowEvents.length;
+  mem.cashFlowEvents = mem.cashFlowEvents.filter((c) => c.id !== id);
+  return mem.cashFlowEvents.length < before;
 }
 
 // ---------- Ảnh đính kèm ----------

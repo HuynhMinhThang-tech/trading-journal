@@ -376,6 +376,35 @@ export interface MetricsSummary {
   }>;
 }
 
+export type CashFlowEventType = 'deposit' | 'withdrawal';
+export type CashFlowEventSource = 'auto_detected' | 'manual';
+export type CashFlowEventStatus = 'pending_review' | 'confirmed' | 'dismissed';
+
+/**
+ * Một lần nạp hoặc rút tiền khỏi tài khoản (không phải mua/bán).
+ * Email Daily Confirmation của Vantage không liệt kê từng lệnh nạp/rút, nhưng mỗi báo cáo đều có
+ * dòng "Deposit/Withdrawal" trong A/C Summary — là số ròng PHÁT SINH TRONG KỲ báo cáo đó (không phải
+ * lũy kế). Vì vậy mỗi khi nhập báo cáo mới mà dòng này khác 0, hệ thống tự tạo một bản ghi nháp
+ * (source='auto_detected', status='pending_review') để người dùng vào xác nhận/bổ sung ghi chú.
+ * Người dùng cũng có thể tự thêm bản ghi thủ công (source='manual') cho các trường hợp hệ thống
+ * không thấy được (ví dụ nạp và rút cùng kỳ bù trừ về 0).
+ */
+export interface CashFlowEventRecord {
+  id: string;
+  accountId: string;
+  accountNumber: string;
+  type: CashFlowEventType;
+  amount: string; // theo đơn vị tiền tệ của tài khoản (thường là USD)
+  occurredDate: string; // YYYY-MM-DD
+  method: string; // hình thức: chuyển khoản ngân hàng, crypto, nội bộ sàn...
+  note: string;
+  source: CashFlowEventSource;
+  status: CashFlowEventStatus;
+  matchedSnapshotId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type AttachmentOwnerType = 'trade' | 'observation';
 
 /** Thông tin ảnh đính kèm (không kèm nội dung ảnh; ảnh lấy qua GET /api/attachments/:id). */
@@ -403,4 +432,5 @@ export interface WorkspaceDataset {
   reviewItems: ReviewItem[];
   syncLogs: SyncLogRecord[];
   attachments: ImageAttachmentRecord[];
+  cashFlowEvents: CashFlowEventRecord[];
 }

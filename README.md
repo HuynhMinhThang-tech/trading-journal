@@ -67,3 +67,17 @@ nên sau khi deploy bạn không cần làm gì thêm. Nếu muốn tự chạy 
 
 Lưu ý: file xuất JSON/CSV/ZIP chỉ gồm thông tin ảnh (tên, dung lượng, thuộc lệnh/quan sát nào), không gồm nội dung ảnh.
 Ảnh chiếm dung lượng database (gói Neon miễn phí là 0,5 GB); xem dung lượng đang dùng bằng câu lệnh trong cuối file migration.
+
+## Ví (nạp / rút tiền)
+
+Email Daily Confirmation của Vantage **không liệt kê từng lệnh nạp/rút** (chỉ có Orders/Deals mua-bán), nhưng mỗi
+báo cáo đều có dòng **Deposit/Withdrawal** trong A/C Summary — là số ròng **phát sinh trong kỳ báo cáo đó** (không
+phải lũy kế). Dựa vào đó, mỗi khi có báo cáo mới mà dòng này khác 0, ứng dụng **tự tạo một bản ghi nháp** trong tab
+**Ví**, ở trạng thái "Chờ xác nhận" — bạn chỉ cần vào xem và xác nhận (hoặc bấm "Không đúng" nếu sai).
+
+- Tab Ví cho biết Tổng đã nạp / Tổng đã rút / Vốn ròng đang bỏ vào / Equity hiện tại — để phân biệt rõ **lãi do
+  giao dịch** với **tăng vốn do bơm thêm tiền**.
+- Có thể tự thêm giao dịch nạp/rút thủ công cho các trường hợp hệ thống không thấy được (ví dụ nạp và rút cùng kỳ
+  báo cáo bù trừ về 0, hoặc nạp/rút ngoài khung giờ quét).
+- Tính năng này thêm bảng `cash_flow_events`, cũng **tự tạo khi khởi động** như các bảng khác — xem
+  [`db/migrations/002_cash_flow_events.sql`](db/migrations/002_cash_flow_events.sql) nếu muốn tự chạy hoặc kiểm tra.
