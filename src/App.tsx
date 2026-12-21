@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BarChart3,
   BookOpen,
   CandlestickChart,
   LayoutDashboard,
@@ -10,7 +9,6 @@ import {
   SlidersHorizontal,
   Sun,
 } from 'lucide-react';
-import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { DiaryView } from './components/DiaryView.tsx';
 import { GlobalFilters, type RangePreset } from './components/GlobalFilters.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
@@ -29,7 +27,7 @@ import type {
   WorkspaceDataset,
 } from './shared/types.ts';
 
-type TabId = 'overview' | 'diary' | 'research' | 'analytics' | 'sync_settings';
+type TabId = 'overview' | 'diary' | 'research' | 'sync_settings';
 const PRESET_DAYS: Record<'7D' | '30D' | '90D', number> = { '7D': 7, '30D': 30, '90D': 90 };
 
 const NAV_ITEMS: Array<{
@@ -41,7 +39,6 @@ const NAV_ITEMS: Array<{
   { id: 'overview', label: 'Tổng quan', mobileLabel: 'Tổng quan', icon: LayoutDashboard },
   { id: 'diary', label: 'Nhật ký giao dịch', mobileLabel: 'Nhật ký', icon: BookOpen },
   { id: 'research', label: 'Nghiên cứu hành động giá', mobileLabel: 'Nghiên cứu', icon: CandlestickChart },
-  { id: 'analytics', label: 'Phân tích hiệu suất', mobileLabel: 'Phân tích', icon: BarChart3 },
   { id: 'sync_settings', label: 'Đồng bộ & Cài đặt', mobileLabel: 'Cài đặt', icon: SlidersHorizontal },
 ];
 
@@ -258,7 +255,7 @@ export default function App() {
 
   const activeNav = NAV_ITEMS.find((n) => n.id === activeTab) ?? NAV_ITEMS[0];
   const toggleTheme = () => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
-  const showGlobalFilters = ['overview', 'diary', 'analytics'].includes(activeTab);
+  const showGlobalFilters = ['overview', 'diary'].includes(activeTab);
 
   // Vuốt ngang để chuyển panel; đổi tab thì cuộn nội dung về đầu trang.
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -465,9 +462,6 @@ export default function App() {
                   onUpdate={handleUpdateObservation}
                   onDelete={handleDeleteObservation}
                 />
-              )}
-              {activeTab === 'analytics' && (
-                <AnalyticsView metrics={filteredMetrics} />
               )}
               {activeTab === 'sync_settings' && (
                 <SyncAndSettingsView
